@@ -1,20 +1,114 @@
 package com.f1.ticketing.soap.config;
 
+import com.f1.ticketing.soap.exception.SinStockException;
+import com.f1.ticketing.soap.exception.SinStockFault;
+import jakarta.xml.bind.JAXBContext;
+import jakarta.xml.bind.JAXBException;
+import jakarta.xml.bind.Marshaller;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.ws.config.annotation.EnableWs;
-import org.springframework.ws.config.annotation.WsConfigurerAdapter;
+import org.springframework.ws.config.annotation.WsConfigurer;
+import org.springframework.ws.server.EndpointInterceptor;
+import org.springframework.ws.server.endpoint.adapter.method.MethodArgumentResolver;
+import org.springframework.ws.server.endpoint.adapter.method.MethodReturnValueHandler;
+import org.springframework.ws.soap.SoapFault;
+import org.springframework.ws.soap.SoapFaultDetail;
+import org.springframework.ws.soap.server.endpoint.SoapFaultAnnotationExceptionResolver;
+import org.springframework.ws.soap.server.endpoint.SoapFaultDefinition;
+import org.springframework.ws.soap.server.endpoint.SoapFaultMappingExceptionResolver;
+import org.springframework.ws.soap.server.endpoint.interceptor.PayloadValidatingInterceptor;
 import org.springframework.ws.transport.http.MessageDispatcherServlet;
 import org.springframework.ws.wsdl.wsdl11.DefaultWsdl11Definition;
 import org.springframework.xml.xsd.SimpleXsdSchema;
 import org.springframework.xml.xsd.XsdSchema;
 
+import java.util.List;
+
 @EnableWs
 @Configuration
-public class WebServiceConfig extends WsConfigurerAdapter {
+public class WebServiceConfig implements WsConfigurer {
+
+    private static final Logger log = LoggerFactory.getLogger(WebServiceConfig.class);
+
+    /**
+     * Registra el interceptor de validación de esquema XSD para rechazar payloads
+     * malformados, elementos no definidos o tipos de datos inválidos antes de llegar al endpoint.
+     */
+    @Override
+    public void addInterceptors(List<EndpointInterceptor> interceptors) {
+        PayloadValidatingInterceptor validatingInterceptor = new PayloadValidatingInterceptor();
+        validatingInterceptor.setValidateRequest(true);
+        validatingInterceptor.setValidateResponse(true);
+        validatingInterceptor.setXsdSchema(ticketingSchema());
+        interceptors.add(validatingInterceptor);
+    }
+
+    @Override
+    public void addArgumentResolvers(List<MethodArgumentResolver> argumentResolvers) {
+        // Sin resolvedores de argumentos personalizados adicionales
+    }
+
+    @Override
+    public void addReturnValueHandlers(List<MethodReturnValueHandler> returnValueHandlers) {
+        // Sin manejadores de valor de retorno personalizados adicionales
+    }
+
+    /**
+     * Resuelve excepciones anotadas con @SoapFault (como SinStockException) e inyecta
+     * el detalle estructurado SinStockFault (mensaje y codigoError) en el nodo <detail> del SOAP Fault.
+     */
+    @Bean
+    public SoapFaultAnnotationExceptionResolver sinStockSoapFaultAnnotationExceptionResolver() {
+        SoapFaultAnnotationExceptionResolver resolver = new SoapFaultAnnotationExceptionResolver() {
+            private final JAXBContext jaxbContext;
+
+            {
+                try {
+                    this.jaxbContext = JAXBContext.newInstance(SinStockFault.class);
+                } catch (JAXBException e) {
+                    throw new IllegalStateException("No se pudo inicializar JAXBContext para SinStockFault", e);
+                }
+            }
+
+            @Override
+            protected void customizeFault(Object endpoint, Exception ex, SoapFault fault) {
+                if (ex instanceof SinStockException sinStockEx && sinStockEx.getFaultInfo() != null) {
+                    try {
+                        SoapFaultDetail detail = fault.addFaultDetail();
+                        Marshaller marshaller = jaxbContext.createMarshaller();
+                        marshaller.setProperty(Marshaller.JAXB_FRAGMENT, Boolean.TRUE);
+                        marshaller.marshal(sinStockEx.getFaultInfo(), detail.getResult());
+                    } catch (JAXBException e) {
+                        log.error("Error al serializar el detalle SinStockFault en el SOAP Fault", e);
+                    }
+                }
+            }
+        };
+        resolver.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return resolver;
+    }
+
+    /**
+     * Escudo de excepciones genéricas para evitar filtración de información sensible
+     * o detalles de infraestructura en caso de errores inesperados.
+     */
+    @Bean
+    public SoapFaultMappingExceptionResolver fallbackExceptionResolver() {
+        SoapFaultMappingExceptionResolver exceptionResolver = new SoapFaultMappingExceptionResolver();
+        SoapFaultDefinition faultDefinition = new SoapFaultDefinition();
+        faultDefinition.setFaultCode(SoapFaultDefinition.SERVER);
+        faultDefinition.setFaultStringOrReason("Error interno procesando la solicitud SOAP");
+        exceptionResolver.setDefaultFault(faultDefinition);
+        exceptionResolver.setOrder(1);
+        return exceptionResolver;
+    }
 
     /**
      * Configuración del MessageDispatcherServlet de Spring-WS para enrutar

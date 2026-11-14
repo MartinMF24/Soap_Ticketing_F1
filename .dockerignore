@@ -5,5 +5,4 @@ target/
 .mvn/
 mvnw
 mvnw.cmd
-*.xlsx
 *.md

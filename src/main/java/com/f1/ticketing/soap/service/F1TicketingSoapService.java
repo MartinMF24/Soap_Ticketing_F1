@@ -2,14 +2,9 @@ package com.f1.ticketing.soap.service;
 
 import com.f1.ticketing.soap.exception.SinStockException;
 import com.f1.ticketing.soap.model.InventarioGrada;
-import jakarta.jws.WebMethod;
-import jakarta.jws.WebParam;
-import jakarta.jws.WebResult;
-import jakarta.jws.WebService;
 
 import java.util.List;
 
-@WebService(name = "F1TicketingSoapService", targetNamespace = "http://f1.ticketing.soap/legacy")
 public interface F1TicketingSoapService {
 
     /**
@@ -19,11 +14,7 @@ public interface F1TicketingSoapService {
      * @param codigoEvento Código del evento F1 (ej. "F1-2026-SAO")
      * @return Lista de InventarioGrada disponibles
      */
-    @WebMethod(operationName = "consultarDisponibilidad")
-    @WebResult(name = "grada")
-    List<InventarioGrada> consultarDisponibilidad(
-            @WebParam(name = "codigoEvento") String codigoEvento
-    );
+    List<InventarioGrada> consultarDisponibilidad(String codigoEvento);
 
     /**
      * Reserva entradas para una grada específica de un evento.
@@ -32,13 +23,7 @@ public interface F1TicketingSoapService {
      * @param tribuna Nombre de la tribuna (ej. "Grandstand B (Recta)")
      * @param cantidad Cantidad de entradas a reservar
      * @return Código de confirmación alfanumérico (ej. "TKT-99812")
-     * @throws SinStockException Si no hay stock suficiente o la grada no existe
+     * @throws SinStockException Si no hay stock suficiente, los datos son inválidos o la grada no existe
      */
-    @WebMethod(operationName = "reservarEntradas")
-    @WebResult(name = "codigoConfirmacion")
-    String reservarEntradas(
-            @WebParam(name = "codigoEvento") String codigoEvento,
-            @WebParam(name = "tribuna") String tribuna,
-            @WebParam(name = "cantidad") int cantidad
-    ) throws SinStockException;
+    String reservarEntradas(String codigoEvento, String tribuna, int cantidad) throws SinStockException;
 }

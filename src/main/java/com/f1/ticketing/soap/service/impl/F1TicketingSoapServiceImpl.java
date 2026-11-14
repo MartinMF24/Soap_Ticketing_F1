@@ -5,25 +5,21 @@ import com.f1.ticketing.soap.exception.SinStockFault;
 import com.f1.ticketing.soap.model.InventarioGrada;
 import com.f1.ticketing.soap.repository.InventarioGradaRepository;
 import com.f1.ticketing.soap.service.F1TicketingSoapService;
-import jakarta.jws.WebService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 @Service
-@WebService(
-        serviceName = "F1TicketingSoapService",
-        portName = "F1TicketingSoapPort",
-        targetNamespace = "http://f1.ticketing.soap/legacy",
-        endpointInterface = "com.f1.ticketing.soap.service.F1TicketingSoapService"
-)
 public class F1TicketingSoapServiceImpl implements F1TicketingSoapService {
 
     private static final Logger log = LoggerFactory.getLogger(F1TicketingSoapServiceImpl.class);
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int MAX_CODIGO_EVENTO_LENGTH = 50;
+    private static final int MAX_TRIBUNA_LENGTH = 100;
 
     private final InventarioGradaRepository inventarioGradaRepository;
 
@@ -34,17 +30,23 @@ public class F1TicketingSoapServiceImpl implements F1TicketingSoapService {
     @Override
     @Transactional(readOnly = true)
     public List<InventarioGrada> consultarDisponibilidad(String codigoEvento) {
-        log.info("Consultando disponibilidad de gradas para el evento: {}", codigoEvento);
+        log.info("Consultando disponibilidad de gradas para el evento: {}", sanitizeForLog(codigoEvento));
         if (codigoEvento == null || codigoEvento.isBlank()) {
             return List.of();
         }
-        return inventarioGradaRepository.findByCodigoEvento(codigoEvento.trim());
+        String trimmedCodigo = codigoEvento.trim();
+        if (trimmedCodigo.length() > MAX_CODIGO_EVENTO_LENGTH || containsControlChars(codigoEvento)) {
+            log.warn("Código de evento rechazado por longitud o caracteres de control inválidos.");
+            return List.of();
+        }
+        return inventarioGradaRepository.findByCodigoEvento(trimmedCodigo);
     }
 
     @Override
     @Transactional
     public String reservarEntradas(String codigoEvento, String tribuna, int cantidad) throws SinStockException {
-        log.info("Intento de reserva para evento: {}, tribuna: {}, cantidad: {}", codigoEvento, tribuna, cantidad);
+        log.info("Intento de reserva para evento: {}, tribuna: {}, cantidad: {}",
+                sanitizeForLog(codigoEvento), sanitizeForLog(tribuna), cantidad);
 
         if (cantidad <= 0) {
             String errorMsg = "La cantidad solicitada debe ser mayor a 0 (recibido: " + cantidad + ").";
@@ -58,12 +60,24 @@ public class F1TicketingSoapServiceImpl implements F1TicketingSoapService {
             throw new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-DATOS-INCOMPLETOS"));
         }
 
-        // Buscar la grada específica
+        String trimmedEvento = codigoEvento.trim();
+        String trimmedTribuna = tribuna.trim();
+
+        if (trimmedEvento.length() > MAX_CODIGO_EVENTO_LENGTH
+                || trimmedTribuna.length() > MAX_TRIBUNA_LENGTH
+                || containsControlChars(codigoEvento)
+                || containsControlChars(tribuna)) {
+            String errorMsg = "Los datos proporcionados exceden la longitud máxima permitida o contienen caracteres inválidos.";
+            log.warn(errorMsg);
+            throw new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-DATOS-INVALIDOS"));
+        }
+
+        // Buscar la grada específica con bloqueo pesimista (PESSIMISTIC_WRITE) para evitar sobreventa por concurrencia
         InventarioGrada grada = inventarioGradaRepository
-                .findByCodigoEventoAndTribunaIgnoreCase(codigoEvento.trim(), tribuna.trim())
+                .findByCodigoEventoAndTribunaForUpdate(trimmedEvento, trimmedTribuna)
                 .orElseThrow(() -> {
                     String errorMsg = String.format("No se encontró la tribuna '%s' para el evento '%s'.",
-                            tribuna.trim(), codigoEvento.trim());
+                            sanitizeForLog(trimmedTribuna), sanitizeForLog(trimmedEvento));
                     log.warn(errorMsg);
                     return new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-TRIBUNA-NO-ENCONTRADA"));
                 });
@@ -82,13 +96,34 @@ public class F1TicketingSoapServiceImpl implements F1TicketingSoapService {
         grada.setStock(grada.getStock() - cantidad);
         inventarioGradaRepository.save(grada);
 
-        // Generar código alfanumérico de confirmación (ej. "TKT-99812")
-        int randomSuffix = ThreadLocalRandom.current().nextInt(10000, 100000);
+        // Generar código alfanumérico de confirmación criptográficamente seguro (ej. "TKT-99812")
+        int randomSuffix = SECURE_RANDOM.nextInt(10000, 100000);
         String codigoConfirmacion = "TKT-" + randomSuffix;
 
         log.info("Reserva exitosa. Grada: {}, nuevo stock: {}, código de confirmación: {}",
                 grada.getTribuna(), grada.getStock(), codigoConfirmacion);
 
         return codigoConfirmacion;
+    }
+
+    private boolean containsControlChars(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String sanitizeForLog(String input) {
+        if (input == null) {
+            return "null";
+        }
+        String sanitized = input.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
+        if (sanitized.length() > 100) {
+            return sanitized.substring(0, 100) + "...";
+        }
+        return sanitized;
     }
 }

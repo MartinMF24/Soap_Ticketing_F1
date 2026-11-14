@@ -12,12 +12,17 @@ RUN mvn dependency:go-offline -B
 COPY src ./src
 RUN mvn clean package -DskipTests
 
-# Etapa 2: Imagen final de ejecución (Alpine JRE ligera)
+# Etapa 2: Imagen final de ejecución (Alpine JRE ligera con usuario sin privilegios)
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-# Copiar el archivo JAR generado
-COPY --from=build /app/target/f1-ticketing-legacy-soap-*.jar app.jar
+# Crear grupo y usuario sin privilegios (non-root)
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+# Copiar el archivo JAR generado y asignar permisos al usuario sin privilegios
+COPY --from=build --chown=appuser:appgroup /app/target/f1-ticketing-legacy-soap-*.jar app.jar
+
+USER appuser
 
 # Configuración de puerto por defecto
 ENV PORT=8080

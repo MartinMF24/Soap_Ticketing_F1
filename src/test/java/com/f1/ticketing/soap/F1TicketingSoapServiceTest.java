@@ -10,9 +10,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
@@ -60,23 +66,113 @@ class F1TicketingSoapServiceTest {
     }
 
     @Test
+    @DisplayName("consultarDisponibilidad: entradas nulas, vacías, excesivas, CRLF o SQLi deben retornar lista vacía sin alterar BD")
+    void testConsultarDisponibilidadEntradasInvalidasYSeguridad() {
+        assertTrue(ticketingService.consultarDisponibilidad(null).isEmpty());
+        assertTrue(ticketingService.consultarDisponibilidad("").isEmpty());
+        assertTrue(ticketingService.consultarDisponibilidad("   ").isEmpty());
+
+        // Intento de SQL Injection
+        String sqliPayload = "' OR '1'='1'; DROP TABLE inventario_grada; --";
+        assertTrue(ticketingService.consultarDisponibilidad(sqliPayload).isEmpty());
+        assertEquals(76, repository.count(), "La base de datos debe mantener intactos sus 76 registros tras intento SQLi");
+
+        // Exceso de longitud (> 50 chars)
+        String longCode = "F1-2026-" + "A".repeat(60);
+        assertTrue(ticketingService.consultarDisponibilidad(longCode).isEmpty());
+
+        // Intento de Log Injection (CRLF)
+        String crlfPayload = "F1-2026-MAD\r\n2026-11-14 INFO FAKE LOG ENTRY";
+        assertTrue(ticketingService.consultarDisponibilidad(crlfPayload).isEmpty());
+    }
+
+    @Test
     @DisplayName("reservarEntradas: debe restar el stock y retornar código de confirmación alfanumérico TKT-xxxxx")
     void testReservarEntradasExitoso() throws SinStockException {
         String codigoEvento = "F1-2026-BAK";
         String tribuna = "Paddock Club Azerbaijan";
         int cantidad = 10;
 
-        InventarioGrada antes = repository.findByCodigoEventoAndTribuna(codigoEvento, tribuna).orElseThrow();
+        InventarioGrada antes = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
         int stockInicial = antes.getStock();
 
-        String confirmacion = ticketingService.reservarEntradas(codigoEvento, tribuna, cantidad);
+        try {
+            String confirmacion = ticketingService.reservarEntradas(codigoEvento, tribuna, cantidad);
 
-        assertNotNull(confirmacion);
-        assertTrue(confirmacion.startsWith("TKT-"), "El código debe iniciar con TKT-");
-        assertTrue(confirmacion.length() >= 8, "El código alfanumérico debe tener formato TKT-XXXXX");
+            assertNotNull(confirmacion);
+            assertTrue(confirmacion.matches("^TKT-\\d{5}$"), "El código debe cumplir el formato TKT-XXXXX de 5 dígitos");
 
-        InventarioGrada despues = repository.findByCodigoEventoAndTribuna(codigoEvento, tribuna).orElseThrow();
-        assertEquals(stockInicial - cantidad, despues.getStock(), "El stock debe haberse decrementado en la cantidad solicitada");
+            InventarioGrada despues = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            assertEquals(stockInicial - cantidad, despues.getStock(), "El stock debe haberse decrementado en la cantidad solicitada");
+        } finally {
+            InventarioGrada restaurar = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            restaurar.setStock(stockInicial);
+            repository.save(restaurar);
+        }
+    }
+
+    @Test
+    @DisplayName("reservarEntradas: debe lanzar SinStockException con ERR-CANTIDAD-INVALIDA para cantidades <= 0")
+    void testReservarEntradasCantidadInvalida() {
+        SinStockException exCero = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "Paddock Club Madrid", 0)
+        );
+        assertEquals("ERR-CANTIDAD-INVALIDA", exCero.getFaultInfo().getCodigoError());
+
+        SinStockException exNegativa = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "Paddock Club Madrid", -5)
+        );
+        assertEquals("ERR-CANTIDAD-INVALIDA", exNegativa.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("reservarEntradas: debe lanzar SinStockException con ERR-DATOS-INCOMPLETOS cuando evento o tribuna son nulos o vacíos")
+    void testReservarEntradasDatosIncompletos() {
+        SinStockException exNullEvento = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas(null, "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-DATOS-INCOMPLETOS", exNullEvento.getFaultInfo().getCodigoError());
+
+        SinStockException exBlankTribuna = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "   ", 1)
+        );
+        assertEquals("ERR-DATOS-INCOMPLETOS", exBlankTribuna.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("reservarEntradas: debe rechazar entradas con longitud excesiva o caracteres de control (ERR-DATOS-INVALIDOS)")
+    void testReservarEntradasDatosInvalidosYControlChars() {
+        String longEvento = "E".repeat(55);
+        SinStockException exLongEvento = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas(longEvento, "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exLongEvento.getFaultInfo().getCodigoError());
+
+        String longTribuna = "T".repeat(105);
+        SinStockException exLongTribuna = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", longTribuna, 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exLongTribuna.getFaultInfo().getCodigoError());
+
+        SinStockException exCrlf = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD\r\nInjected", "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exCrlf.getFaultInfo().getCodigoError());
+
+        SinStockException exNullByte = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "Paddock\0Club", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exNullByte.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("reservarEntradas: debe resistir intentos de SQL Injection sin alterar el inventario")
+    void testReservarEntradasSqlInjection() {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "' OR '1'='1", 1)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", ex.getFaultInfo().getCodigoError());
+        assertEquals(76, repository.count());
     }
 
     @Test
@@ -96,10 +192,69 @@ class F1TicketingSoapServiceTest {
     }
 
     @Test
-    @DisplayName("reservarEntradas: debe lanzar SinStockException si la tribuna no existe")
+    @DisplayName("reservarEntradas: debe lanzar SinStockException con ERR-TRIBUNA-NO-ENCONTRADA si la tribuna no existe")
     void testReservarEntradasTribunaNoExiste() {
-        assertThrows(SinStockException.class, () ->
+        SinStockException ex = assertThrows(SinStockException.class, () ->
                 ticketingService.reservarEntradas("F1-2026-MAD", "Tribuna Fantasma", 2)
         );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", ex.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("Concurrencia: Bloqueo pesimista debe evitar condiciones de carrera y sobreventa (Overselling)")
+    void testReservarEntradasConcurrenciaSinSobreventa() throws Exception {
+        String codigoEvento = "F1-2026-MAD";
+        String tribuna = "Paddock Club Madrid";
+        InventarioGrada gradaInicial = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+        int stockOriginal = gradaInicial.getStock();
+
+        // Configuramos un stock limitado de 50 entradas para que 20 hilos compitan pidiendo 5 cada uno (total demandado = 100)
+        gradaInicial.setStock(50);
+        repository.saveAndFlush(gradaInicial);
+
+        int numThreads = 20;
+        int cantidadPorHilo = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+        CountDownLatch readyLatch = new CountDownLatch(numThreads);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        AtomicInteger reservasExitosas = new AtomicInteger(0);
+        AtomicInteger rechazosSinStock = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < numThreads; i++) {
+                futures.add(executor.submit(() -> {
+                    readyLatch.countDown();
+                    try {
+                        startLatch.await();
+                        ticketingService.reservarEntradas(codigoEvento, tribuna, cantidadPorHilo);
+                        reservasExitosas.incrementAndGet();
+                    } catch (SinStockException e) {
+                        if ("ERR-STOCK-INSUFICIENTE".equals(e.getFaultInfo().getCodigoError())) {
+                            rechazosSinStock.incrementAndGet();
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+
+            readyLatch.await(5, TimeUnit.SECONDS);
+            startLatch.countDown(); // Desata todas las peticiones simultáneamente
+
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+
+            InventarioGrada gradaFinal = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            assertEquals(10, reservasExitosas.get(), "Exactamente 10 hilos deben lograr reservar 5 entradas cada uno (50 total)");
+            assertEquals(10, rechazosSinStock.get(), "Exactamente 10 hilos deben ser rechazados por falta de stock");
+            assertEquals(0, gradaFinal.getStock(), "El stock final debe ser exactamente 0 y nunca negativo");
+        } finally {
+            executor.shutdownNow();
+            InventarioGrada restaurar = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            restaurar.setStock(stockOriginal);
+            repository.saveAndFlush(restaurar);
+        }
     }
 }

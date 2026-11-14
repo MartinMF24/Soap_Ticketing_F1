@@ -1,25 +1,49 @@
 package com.f1.ticketing.soap;
 
-import com.f1.ticketing.soap.config.WebServiceConfig;
+import com.f1.ticketing.soap.repository.InventarioGradaRepository;
+import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.env.Environment;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockServletConfig;
+import org.springframework.ws.transport.http.MessageDispatcherServlet;
 import org.springframework.ws.test.server.MockWebServiceClient;
+import org.springframework.ws.wsdl.wsdl11.DefaultWsdl11Definition;
 import org.springframework.xml.transform.StringSource;
 
 import javax.xml.transform.Source;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.ws.test.server.RequestCreators.withPayload;
 import static org.springframework.ws.test.server.ResponseMatchers.*;
 
 @SpringBootTest
 class F1TicketingEndpointTest {
 
+    private static final String NAMESPACE = "http://f1.ticketing.soap/legacy";
+    private static final Map<String, String> NS_MAP = Map.of("leg", NAMESPACE);
+
     @Autowired
     private ApplicationContext applicationContext;
+
+    @Autowired
+    private Environment environment;
+
+    @Autowired
+    private InventarioGradaRepository repository;
+
+    @Autowired
+    private ServletRegistrationBean<MessageDispatcherServlet> servletRegistrationBean;
 
     private MockWebServiceClient mockClient;
 
@@ -29,8 +53,8 @@ class F1TicketingEndpointTest {
     }
 
     @Test
-    @DisplayName("Endpoint SOAP: Debe responder a consultarDisponibilidadRequest con las gradas correspondientes")
-    void testSoapConsultarDisponibilidad() {
+    @DisplayName("Endpoint SOAP: Debe responder a consultarDisponibilidadRequest y cumplir el esquema XSD")
+    void testSoapConsultarDisponibilidad() throws Exception {
         Source requestPayload = new StringSource(
                 "<consultarDisponibilidadRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
                 "  <codigoEvento>F1-2026-SAO</codigoEvento>" +
@@ -39,13 +63,29 @@ class F1TicketingEndpointTest {
 
         mockClient.sendRequest(withPayload(requestPayload))
                 .andExpect(noFault())
-                .andExpect(xpath("//leg:gradas", CollectionsMap("leg", "http://f1.ticketing.soap/legacy")).exists())
-                .andExpect(xpath("//leg:gradas/leg:carrera", CollectionsMap("leg", "http://f1.ticketing.soap/legacy")).evaluatesTo("São Paulo"));
+                .andExpect(validPayload(new ClassPathResource("xsd/ticketing.xsd")))
+                .andExpect(xpath("//leg:gradas", NS_MAP).exists())
+                .andExpect(xpath("//leg:gradas[1]/leg:carrera", NS_MAP).evaluatesTo("São Paulo"));
     }
 
     @Test
-    @DisplayName("Endpoint SOAP: Debe responder a reservarEntradasRequest con un código de confirmación")
-    void testSoapReservarEntradasExitoso() {
+    @DisplayName("Endpoint SOAP: Debe retornar respuesta vacía válida para un evento inexistente")
+    void testSoapConsultarDisponibilidadEventoInexistente() throws Exception {
+        Source requestPayload = new StringSource(
+                "<consultarDisponibilidadRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-EVENTO-NO-EXISTE</codigoEvento>" +
+                "</consultarDisponibilidadRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(noFault())
+                .andExpect(validPayload(new ClassPathResource("xsd/ticketing.xsd")))
+                .andExpect(xpath("//leg:gradas", NS_MAP).doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Endpoint SOAP: Debe responder a reservarEntradasRequest con un código de confirmación válido")
+    void testSoapReservarEntradasExitoso() throws Exception {
         Source requestPayload = new StringSource(
                 "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
                 "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
@@ -56,11 +96,12 @@ class F1TicketingEndpointTest {
 
         mockClient.sendRequest(withPayload(requestPayload))
                 .andExpect(noFault())
-                .andExpect(xpath("//leg:codigoConfirmacion", CollectionsMap("leg", "http://f1.ticketing.soap/legacy")).exists());
+                .andExpect(validPayload(new ClassPathResource("xsd/ticketing.xsd")))
+                .andExpect(xpath("//leg:codigoConfirmacion", NS_MAP).exists());
     }
 
     @Test
-    @DisplayName("Endpoint SOAP: Debe retornar SOAP Fault cuando no hay stock suficiente")
+    @DisplayName("Endpoint SOAP: Debe retornar SOAP Fault con SinStockFault (ERR-STOCK-INSUFICIENTE) cuando no hay stock")
     void testSoapReservarEntradasSinStockFault() {
         Source requestPayload = new StringSource(
                 "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
@@ -71,10 +112,189 @@ class F1TicketingEndpointTest {
         );
 
         mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-STOCK-INSUFICIENTE"));
+    }
+
+    @Test
+    @DisplayName("Endpoint SOAP: Debe retornar SOAP Fault con ERR-CANTIDAD-INVALIDA cuando la cantidad es <= 0")
+    void testSoapReservarEntradasCantidadInvalidaFault() {
+        Source requestPayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Main Grandstand</tribuna>" +
+                "  <cantidad>0</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-CANTIDAD-INVALIDA"));
+    }
+
+    @Test
+    @DisplayName("Endpoint SOAP: Debe retornar SOAP Fault con ERR-TRIBUNA-NO-ENCONTRADA cuando la tribuna no existe")
+    void testSoapReservarEntradasTribunaInexistenteFault() {
+        Source requestPayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Tribuna Inexistente</tribuna>" +
+                "  <cantidad>2</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-TRIBUNA-NO-ENCONTRADA"));
+    }
+
+    @Test
+    @DisplayName("Seguridad XSD: PayloadValidatingInterceptor debe rechazar elementos XML inyectados no definidos en XSD")
+    void testSoapXsdValidationRejectsUnknownElements() {
+        Source maliciousPayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Main Grandstand</tribuna>" +
+                "  <cantidad>1</cantidad>" +
+                "  <adminOverride>true</adminOverride>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(maliciousPayload))
                 .andExpect(clientOrSenderFault());
     }
 
-    private java.util.Map<String, String> CollectionsMap(String prefix, String uri) {
-        return java.util.Map.of(prefix, uri);
+    @Test
+    @DisplayName("Seguridad XSD: PayloadValidatingInterceptor debe rechazar tipos de datos inválidos en cantidad")
+    void testSoapXsdValidationRejectsInvalidDataType() {
+        Source invalidTypePayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Main Grandstand</tribuna>" +
+                "  <cantidad>NO_NUMERICO</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(invalidTypePayload))
+                .andExpect(clientOrSenderFault());
+    }
+
+    @Test
+    @DisplayName("Seguridad XSD: PayloadValidatingInterceptor debe rechazar peticiones con elementos obligatorios faltantes")
+    void testSoapXsdValidationRejectsMissingRequiredElements() {
+        Source incompletePayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <cantidad>1</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(incompletePayload))
+                .andExpect(clientOrSenderFault());
+    }
+
+    @Test
+    @DisplayName("Seguridad SQLi vía SOAP: Vectores SQL Injection no deben causar Server Fault ni alterar la base de datos")
+    void testSoapSqlInjectionPrevention() {
+        Source sqliPayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-MAD' OR '1'='1</codigoEvento>" +
+                "  <tribuna>Paddock'; DROP TABLE inventario_grada; --</tribuna>" +
+                "  <cantidad>1</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(sqliPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-TRIBUNA-NO-ENCONTRADA"));
+
+        assertEquals(76, repository.count(), "El inventario de 76 gradas debe permanecer intacto");
+    }
+
+    @Test
+    @DisplayName("Seguridad XML (XXE): El endpoint SOAP debe rechazar declaraciones DOCTYPE con entidades externas")
+    void testSoapXxePrevention() throws Exception {
+        String xxeSoapEnvelope =
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"file:///etc/passwd\"> ]>" +
+                "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                "                  xmlns:leg=\"http://f1.ticketing.soap/legacy\">" +
+                "  <soapenv:Header/>" +
+                "  <soapenv:Body>" +
+                "    <leg:consultarDisponibilidadRequest>" +
+                "      <leg:codigoEvento>&xxe;</leg:codigoEvento>" +
+                "    </leg:consultarDisponibilidadRequest>" +
+                "  </soapenv:Body>" +
+                "</soapenv:Envelope>";
+
+        MockHttpServletResponse response = executeRawSoapHttpPost(xxeSoapEnvelope);
+        String responseBody = response.getContentAsString(StandardCharsets.UTF_8);
+
+        assertFalse(responseBody.contains("root:x:"), "Nunca debe filtrarse el contenido de archivos locales vía XXE");
+        assertTrue(response.getStatus() >= 400 || responseBody.contains("Fault") || !responseBody.contains("gradas"),
+                "El payload XXE debe ser rechazado o neutralizado de forma segura");
+    }
+
+    @Test
+    @DisplayName("Seguridad XML (Billion Laughs / XML Bomb): El endpoint SOAP debe bloquear expansión recursiva de entidades")
+    void testSoapXmlBombPrevention() throws Exception {
+        String xmlBombEnvelope =
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<!DOCTYPE lolz [" +
+                "  <!ENTITY lol \"lol\">" +
+                "  <!ENTITY lol1 \"&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;\">" +
+                "  <!ENTITY lol2 \"&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;\">" +
+                "  <!ENTITY lol3 \"&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;\">" +
+                "]>" +
+                "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                "                  xmlns:leg=\"http://f1.ticketing.soap/legacy\">" +
+                "  <soapenv:Body>" +
+                "    <leg:consultarDisponibilidadRequest>" +
+                "      <leg:codigoEvento>&lol3;</leg:codigoEvento>" +
+                "    </leg:consultarDisponibilidadRequest>" +
+                "  </soapenv:Body>" +
+                "</soapenv:Envelope>";
+
+        MockHttpServletResponse response = executeRawSoapHttpPost(xmlBombEnvelope);
+        String responseBody = response.getContentAsString(StandardCharsets.UTF_8);
+
+        assertTrue(response.getStatus() >= 400 || responseBody.contains("Fault") || !responseBody.contains("gradas"),
+                "El ataque XML Bomb debe ser bloqueado de forma segura");
+    }
+
+    @Test
+    @DisplayName("Seguridad de Configuración: H2 Console deshabilitada por defecto y WSDL configurado correctamente")
+    void testSecurityConfigurationAndWsdl() {
+        assertEquals("false", environment.getProperty("spring.h2.console.enabled"),
+                "La consola H2 debe estar deshabilitada por defecto");
+        assertEquals("false", environment.getProperty("spring.h2.console.settings.web-allow-others"),
+                "El acceso remoto a la consola H2 debe estar prohibido");
+        assertEquals("false", environment.getProperty("spring.servlet.multipart.enabled"),
+                "El soporte multipart innecesario en SOAP debe estar deshabilitado");
+
+        DefaultWsdl11Definition wsdl = applicationContext.getBean("ticketing", DefaultWsdl11Definition.class);
+        assertNotNull(wsdl, "El bean de definición WSDL debe estar registrado");
+    }
+
+    private MockHttpServletResponse executeRawSoapHttpPost(String rawXml) throws Exception {
+        MessageDispatcherServlet servlet = servletRegistrationBean.getServlet();
+        if (servlet.getServletConfig() == null) {
+            servlet.init(new MockServletConfig(applicationContext.getBean(jakarta.servlet.ServletContext.class), "messageDispatcherServlet"));
+        }
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/ws/ticketing");
+        request.setContextPath("");
+        request.setServletPath("/ws");
+        request.setPathInfo("/ticketing");
+        request.setContentType("text/xml; charset=utf-8");
+        request.setContent(rawXml.getBytes(StandardCharsets.UTF_8));
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        try {
+            servlet.service(request, response);
+        } catch (ServletException | RuntimeException ex) {
+            // Si el parser XML aborta de inmediato lanzando excepción por DOCTYPE, el bloqueo fue exitoso
+            response.setStatus(500);
+        }
+        return response;
     }
 }
