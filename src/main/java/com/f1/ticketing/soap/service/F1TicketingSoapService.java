@@ -1,5 +1,6 @@
 package com.f1.ticketing.soap.service;
 
+import com.f1.ticketing.soap.dto.LiberarEntradasResponse;
 import com.f1.ticketing.soap.exception.SinStockException;
 import com.f1.ticketing.soap.model.InventarioGrada;
 
@@ -26,4 +27,15 @@ public interface F1TicketingSoapService {
      * @throws SinStockException Si no hay stock suficiente, los datos son inválidos o la grada no existe
      */
     String reservarEntradas(String codigoEvento, String tribuna, int cantidad) throws SinStockException;
+
+    /**
+     * Libera entradas previamente reservadas para una grada específica de un evento (compensación).
+     *
+     * @param codigoEvento Código del evento F1 (ej. "F1-2026-SAO")
+     * @param tribuna Nombre de la tribuna (ej. "Grandstand B (Recta)")
+     * @param cantidad Cantidad de entradas a liberar
+     * @return Respuesta con el código de confirmación (ej. "REL-99812") y el stock actualizado
+     * @throws SinStockException Si los datos son inválidos o la grada no existe
+     */
+    LiberarEntradasResponse liberarEntradas(String codigoEvento, String tribuna, int cantidad) throws SinStockException;
 }

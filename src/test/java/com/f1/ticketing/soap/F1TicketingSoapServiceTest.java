@@ -1,11 +1,16 @@
 package com.f1.ticketing.soap;
 
+import com.f1.ticketing.soap.dto.LiberarEntradasResponse;
 import com.f1.ticketing.soap.exception.SinStockException;
 import com.f1.ticketing.soap.model.InventarioGrada;
 import com.f1.ticketing.soap.repository.InventarioGradaRepository;
 import com.f1.ticketing.soap.service.F1TicketingSoapService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
@@ -256,5 +261,130 @@ class F1TicketingSoapServiceTest {
             restaurar.setStock(stockOriginal);
             repository.saveAndFlush(restaurar);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, -50})
+    @DisplayName("reservarEntradas (parametrizado): cantidades <= 0 lanzan ERR-CANTIDAD-INVALIDA")
+    void testReservarEntradasCantidadesInvalidasParam(int cantidadInvalida) {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", "Paddock Club Madrid", cantidadInvalida)
+        );
+        assertEquals("ERR-CANTIDAD-INVALIDA", ex.getFaultInfo().getCodigoError());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "NULL, Paddock Club Madrid",
+            "'', Paddock Club Madrid",
+            "'   ', Paddock Club Madrid",
+            "F1-2026-MAD, NULL",
+            "F1-2026-MAD, ''",
+            "F1-2026-MAD, '   '"
+    }, nullValues = "NULL")
+    @DisplayName("reservarEntradas (parametrizado): evento o tribuna nulos/vacíos lanzan ERR-DATOS-INCOMPLETOS")
+    void testReservarEntradasDatosIncompletosParam(String evento, String tribuna) {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas(evento, tribuna, 2)
+        );
+        assertEquals("ERR-DATOS-INCOMPLETOS", ex.getFaultInfo().getCodigoError());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   ", "F1-2026-MAD\r", "F1-2026-MAD\n", "F1-2026-MAD\u0000"})
+    @DisplayName("consultarDisponibilidad (parametrizado): nulos, vacíos o caracteres de control retornan lista vacía")
+    void testConsultarDisponibilidadInvalidosParam(String codigoEvento) {
+        assertTrue(ticketingService.consultarDisponibilidad(codigoEvento).isEmpty());
+    }
+
+    @Test
+    @DisplayName("liberarEntradas: debe incrementar el stock y retornar código REL-xxxxx")
+    void testLiberarEntradasExitoso() throws SinStockException {
+        String codigoEvento = "F1-2026-BAK";
+        String tribuna = "Absheron Grandstand";
+        int cantidad = 7;
+
+        InventarioGrada antes = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+        int stockInicial = antes.getStock();
+
+        try {
+            LiberarEntradasResponse response = ticketingService.liberarEntradas(codigoEvento, tribuna, cantidad);
+
+            assertNotNull(response);
+            assertNotNull(response.getCodigoConfirmacion());
+            assertTrue(response.getCodigoConfirmacion().matches("^REL-\\d{5}$"),
+                    "El código debe cumplir el formato REL-XXXXX de 5 dígitos");
+            assertEquals(stockInicial + cantidad, response.getStockActualizado());
+
+            InventarioGrada despues = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            assertEquals(stockInicial + cantidad, despues.getStock());
+        } finally {
+            InventarioGrada restaurar = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            restaurar.setStock(stockInicial);
+            repository.save(restaurar);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, -50})
+    @DisplayName("liberarEntradas (parametrizado): cantidades <= 0 lanzan ERR-CANTIDAD-INVALIDA")
+    void testLiberarEntradasCantidadesInvalidasParam(int cantidadInvalida) {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD", "Paddock Club Madrid", cantidadInvalida)
+        );
+        assertEquals("ERR-CANTIDAD-INVALIDA", ex.getFaultInfo().getCodigoError());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "NULL, Paddock Club Madrid",
+            "'', Paddock Club Madrid",
+            "'   ', Paddock Club Madrid",
+            "F1-2026-MAD, NULL",
+            "F1-2026-MAD, ''",
+            "F1-2026-MAD, '   '"
+    }, nullValues = "NULL")
+    @DisplayName("liberarEntradas (parametrizado): evento o tribuna nulos/vacíos lanzan ERR-DATOS-INCOMPLETOS")
+    void testLiberarEntradasDatosIncompletosParam(String evento, String tribuna) {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas(evento, tribuna, 2)
+        );
+        assertEquals("ERR-DATOS-INCOMPLETOS", ex.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("liberarEntradas: rechaza longitud excesiva o caracteres de control con ERR-DATOS-INVALIDOS")
+    void testLiberarEntradasDatosInvalidos() {
+        String longEvento = "E".repeat(51);
+        SinStockException exLongEvento = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas(longEvento, "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exLongEvento.getFaultInfo().getCodigoError());
+
+        String longTribuna = "T".repeat(101);
+        SinStockException exLongTribuna = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD", longTribuna, 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exLongTribuna.getFaultInfo().getCodigoError());
+
+        SinStockException exCtrlEvento = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD\n", "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exCtrlEvento.getFaultInfo().getCodigoError());
+
+        SinStockException exCtrlTribuna = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD", "Paddock\u0000Club", 1)
+        );
+        assertEquals("ERR-DATOS-INVALIDOS", exCtrlTribuna.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("liberarEntradas: lanza ERR-TRIBUNA-NO-ENCONTRADA si la tribuna no existe")
+    void testLiberarEntradasTribunaNoEncontrada() {
+        SinStockException ex = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD", "Tribuna Inexistente", 2)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", ex.getFaultInfo().getCodigoError());
     }
 }

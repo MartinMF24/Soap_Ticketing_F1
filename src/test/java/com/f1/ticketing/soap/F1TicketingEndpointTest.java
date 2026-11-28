@@ -5,6 +5,9 @@ import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
@@ -274,6 +277,93 @@ class F1TicketingEndpointTest {
 
         DefaultWsdl11Definition wsdl = applicationContext.getBean("ticketing", DefaultWsdl11Definition.class);
         assertNotNull(wsdl, "El bean de definición WSDL debe estar registrado");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "F1-2026-AUS, Main Grandstand, 0, ERR-CANTIDAD-INVALIDA",
+            "F1-2026-AUS, Main Grandstand, -1, ERR-CANTIDAD-INVALIDA",
+            "F1-2026-AUS, Main Grandstand, -50, ERR-CANTIDAD-INVALIDA",
+            "'', Main Grandstand, 1, ERR-DATOS-INCOMPLETOS",
+            "F1-2026-AUS, '   ', 1, ERR-DATOS-INCOMPLETOS",
+            "F1-2026-AUS, Tribuna Fantasma, 1, ERR-TRIBUNA-NO-ENCONTRADA",
+            "F1-2026-AUS, Main Grandstand, 999999, ERR-STOCK-INSUFICIENTE"
+    })
+    @DisplayName("Endpoint SOAP (parametrizado): reservarEntradas retorna el codigoError esperado")
+    void testSoapReservarEntradasFaultCodesParam(String evento, String tribuna, int cantidad, String expectedCode) {
+        Source requestPayload = new StringSource(
+                "<reservarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>" + evento + "</codigoEvento>" +
+                "  <tribuna>" + tribuna + "</tribuna>" +
+                "  <cantidad>" + cantidad + "</cantidad>" +
+                "</reservarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo(expectedCode));
+    }
+
+    @Test
+    @DisplayName("Endpoint SOAP: liberarEntradasRequest incrementa stock y retorna código REL-xxxxx")
+    void testSoapLiberarEntradasExitoso() throws Exception {
+        String codigoEvento = "F1-2026-AUS";
+        String tribuna = "Turn 12 Grandstand";
+        var antes = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+        int stockOriginal = antes.getStock();
+
+        try {
+            Source requestPayload = new StringSource(
+                    "<liberarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                    "  <codigoEvento>" + codigoEvento + "</codigoEvento>" +
+                    "  <tribuna>" + tribuna + "</tribuna>" +
+                    "  <cantidad>5</cantidad>" +
+                    "</liberarEntradasRequest>"
+            );
+
+            mockClient.sendRequest(withPayload(requestPayload))
+                    .andExpect(noFault())
+                    .andExpect(validPayload(new ClassPathResource("xsd/ticketing.xsd")))
+                    .andExpect(xpath("//leg:codigoConfirmacion", NS_MAP).exists())
+                    .andExpect(xpath("//leg:stockActualizado", NS_MAP).evaluatesTo(String.valueOf(stockOriginal + 5)));
+        } finally {
+            var restaurar = repository.findByCodigoEventoAndTribunaIgnoreCase(codigoEvento, tribuna).orElseThrow();
+            restaurar.setStock(stockOriginal);
+            repository.save(restaurar);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, -50})
+    @DisplayName("Endpoint SOAP (parametrizado): liberarEntradas rechaza cantidades <= 0 con ERR-CANTIDAD-INVALIDA")
+    void testSoapLiberarEntradasCantidadInvalidaFault(int cantidad) {
+        Source requestPayload = new StringSource(
+                "<liberarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Main Grandstand</tribuna>" +
+                "  <cantidad>" + cantidad + "</cantidad>" +
+                "</liberarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-CANTIDAD-INVALIDA"));
+    }
+
+    @Test
+    @DisplayName("Endpoint SOAP: liberarEntradas retorna ERR-TRIBUNA-NO-ENCONTRADA para tribuna inexistente")
+    void testSoapLiberarEntradasTribunaInexistenteFault() {
+        Source requestPayload = new StringSource(
+                "<liberarEntradasRequest xmlns=\"http://f1.ticketing.soap/legacy\">" +
+                "  <codigoEvento>F1-2026-AUS</codigoEvento>" +
+                "  <tribuna>Tribuna Inexistente</tribuna>" +
+                "  <cantidad>2</cantidad>" +
+                "</liberarEntradasRequest>"
+        );
+
+        mockClient.sendRequest(withPayload(requestPayload))
+                .andExpect(clientOrSenderFault())
+                .andExpect(xpath("//leg:SinStockFault/leg:codigoError", NS_MAP).evaluatesTo("ERR-TRIBUNA-NO-ENCONTRADA"));
     }
 
     private MockHttpServletResponse executeRawSoapHttpPost(String rawXml) throws Exception {

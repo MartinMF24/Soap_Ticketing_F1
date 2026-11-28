@@ -1,5 +1,6 @@
 package com.f1.ticketing.soap.service.impl;
 
+import com.f1.ticketing.soap.dto.LiberarEntradasResponse;
 import com.f1.ticketing.soap.exception.SinStockException;
 import com.f1.ticketing.soap.exception.SinStockFault;
 import com.f1.ticketing.soap.model.InventarioGrada;
@@ -104,6 +105,57 @@ public class F1TicketingSoapServiceImpl implements F1TicketingSoapService {
                 grada.getTribuna(), grada.getStock(), codigoConfirmacion);
 
         return codigoConfirmacion;
+    }
+
+    @Override
+    @Transactional
+    public LiberarEntradasResponse liberarEntradas(String codigoEvento, String tribuna, int cantidad) throws SinStockException {
+        log.info("Intento de liberación para evento: {}, tribuna: {}, cantidad: {}",
+                sanitizeForLog(codigoEvento), sanitizeForLog(tribuna), cantidad);
+
+        if (cantidad <= 0) {
+            String errorMsg = "La cantidad solicitada debe ser mayor a 0 (recibido: " + cantidad + ").";
+            log.warn(errorMsg);
+            throw new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-CANTIDAD-INVALIDA"));
+        }
+
+        if (codigoEvento == null || codigoEvento.isBlank() || tribuna == null || tribuna.isBlank()) {
+            String errorMsg = "El código de evento y el nombre de la tribuna no pueden estar vacíos.";
+            log.warn(errorMsg);
+            throw new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-DATOS-INCOMPLETOS"));
+        }
+
+        String trimmedEvento = codigoEvento.trim();
+        String trimmedTribuna = tribuna.trim();
+
+        if (trimmedEvento.length() > MAX_CODIGO_EVENTO_LENGTH
+                || trimmedTribuna.length() > MAX_TRIBUNA_LENGTH
+                || containsControlChars(codigoEvento)
+                || containsControlChars(tribuna)) {
+            String errorMsg = "Los datos proporcionados exceden la longitud máxima permitida o contienen caracteres inválidos.";
+            log.warn(errorMsg);
+            throw new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-DATOS-INVALIDOS"));
+        }
+
+        InventarioGrada grada = inventarioGradaRepository
+                .findByCodigoEventoAndTribunaForUpdate(trimmedEvento, trimmedTribuna)
+                .orElseThrow(() -> {
+                    String errorMsg = String.format("No se encontró la tribuna '%s' para el evento '%s'.",
+                            sanitizeForLog(trimmedTribuna), sanitizeForLog(trimmedEvento));
+                    log.warn(errorMsg);
+                    return new SinStockException(errorMsg, new SinStockFault(errorMsg, "ERR-TRIBUNA-NO-ENCONTRADA"));
+                });
+
+        int nuevoStock = grada.getStock() + cantidad;
+        grada.setStock(nuevoStock);
+        inventarioGradaRepository.save(grada);
+
+        String codigoConfirmacion = "REL-" + SECURE_RANDOM.nextInt(10000, 100000);
+
+        log.info("Liberación exitosa. Grada: {}, nuevo stock: {}, código de confirmación: {}",
+                grada.getTribuna(), nuevoStock, codigoConfirmacion);
+
+        return new LiberarEntradasResponse(codigoConfirmacion, nuevoStock);
     }
 
     private boolean containsControlChars(String value) {

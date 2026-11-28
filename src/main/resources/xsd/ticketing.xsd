@@ -64,4 +64,24 @@
         </xs:complexType>
     </xs:element>
 
+    <!-- Request / Response para liberarEntradas (compensación aditiva) -->
+    <xs:element name="liberarEntradasRequest">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="codigoEvento" type="xs:string"/>
+                <xs:element name="tribuna" type="xs:string"/>
+                <xs:element name="cantidad" type="xs:int"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="liberarEntradasResponse">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="codigoConfirmacion" type="xs:string"/>
+                <xs:element name="stockActualizado" type="xs:int"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+
 </xs:schema>

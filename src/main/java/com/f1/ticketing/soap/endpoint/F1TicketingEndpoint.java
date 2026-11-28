@@ -2,6 +2,8 @@ package com.f1.ticketing.soap.endpoint;
 
 import com.f1.ticketing.soap.dto.ConsultarDisponibilidadRequest;
 import com.f1.ticketing.soap.dto.ConsultarDisponibilidadResponse;
+import com.f1.ticketing.soap.dto.LiberarEntradasRequest;
+import com.f1.ticketing.soap.dto.LiberarEntradasResponse;
 import com.f1.ticketing.soap.dto.ReservarEntradasRequest;
 import com.f1.ticketing.soap.dto.ReservarEntradasResponse;
 import com.f1.ticketing.soap.exception.SinStockException;
@@ -44,5 +46,16 @@ public class F1TicketingEndpoint {
                 request.getCantidad()
         );
         return new ReservarEntradasResponse(confirmacion);
+    }
+
+    @PayloadRoot(namespace = NAMESPACE_URI, localPart = "liberarEntradasRequest")
+    @ResponsePayload
+    public LiberarEntradasResponse liberarEntradas(
+            @RequestPayload LiberarEntradasRequest request) throws SinStockException {
+        return ticketingSoapService.liberarEntradas(
+                request.getCodigoEvento(),
+                request.getTribuna(),
+                request.getCantidad()
+        );
     }
 }
