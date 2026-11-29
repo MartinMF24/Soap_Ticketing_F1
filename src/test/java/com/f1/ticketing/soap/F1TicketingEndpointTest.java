@@ -1,10 +1,12 @@
 package com.f1.ticketing.soap;
 
+import com.f1.ticketing.soap.config.SecurityHeadersFilter;
 import com.f1.ticketing.soap.repository.InventarioGradaRepository;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -14,6 +16,7 @@ import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockServletConfig;
@@ -24,6 +27,8 @@ import org.springframework.xml.transform.StringSource;
 
 import javax.xml.transform.Source;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -216,10 +221,13 @@ class F1TicketingEndpointTest {
 
     @Test
     @DisplayName("Seguridad XML (XXE): El endpoint SOAP debe rechazar declaraciones DOCTYPE con entidades externas")
-    void testSoapXxePrevention() throws Exception {
+    void testSoapXxePrevention(@TempDir Path tempDir) throws Exception {
+        Path secretFile = tempDir.resolve("xxe-canary.txt");
+        Files.writeString(secretFile, "CANARY_XXE_SECRET_2026", StandardCharsets.UTF_8);
+
         String xxeSoapEnvelope =
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
-                "<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"file:///etc/passwd\"> ]>" +
+                "<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"" + secretFile.toUri() + "\"> ]>" +
                 "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                 "                  xmlns:leg=\"http://f1.ticketing.soap/legacy\">" +
                 "  <soapenv:Header/>" +
@@ -233,9 +241,26 @@ class F1TicketingEndpointTest {
         MockHttpServletResponse response = executeRawSoapHttpPost(xxeSoapEnvelope);
         String responseBody = response.getContentAsString(StandardCharsets.UTF_8);
 
-        assertFalse(responseBody.contains("root:x:"), "Nunca debe filtrarse el contenido de archivos locales vía XXE");
-        assertTrue(response.getStatus() >= 400 || responseBody.contains("Fault") || !responseBody.contains("gradas"),
-                "El payload XXE debe ser rechazado o neutralizado de forma segura");
+        assertFalse(responseBody.contains("CANARY_XXE_SECRET_2026"),
+                "Nunca debe filtrarse el contenido de archivos locales vía XXE");
+        assertTrue(response.getStatus() >= 400 || responseBody.contains("Fault"),
+                "El payload XXE debe ser rechazado con error HTTP >= 400 o SOAP Fault");
+    }
+
+    @Test
+    @DisplayName("Seguridad HTTP: SecurityHeadersFilter debe inyectar las 4 cabeceras defensivas obligatorias")
+    void testSecurityHeadersFilterAppliesDefensiveHeaders() throws Exception {
+        SecurityHeadersFilter filter = applicationContext.getBean(SecurityHeadersFilter.class);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/ws/ticketing");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = new MockFilterChain();
+
+        filter.doFilter(request, response, filterChain);
+
+        assertEquals("nosniff", response.getHeader("X-Content-Type-Options"));
+        assertEquals("DENY", response.getHeader("X-Frame-Options"));
+        assertEquals("max-age=31536000; includeSubDomains", response.getHeader("Strict-Transport-Security"));
+        assertEquals("default-src 'none'; frame-ancestors 'none'", response.getHeader("Content-Security-Policy"));
     }
 
     @Test

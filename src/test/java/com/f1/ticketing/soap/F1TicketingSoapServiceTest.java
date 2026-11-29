@@ -387,4 +387,36 @@ class F1TicketingSoapServiceTest {
         );
         assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", ex.getFaultInfo().getCodigoError());
     }
+
+    @Test
+    @DisplayName("reservarEntradas: longitudes exactas de frontera (50 evento, 100 tribuna) pasan validación y buscan en BD")
+    void testReservarEntradasLongitudesExactasFrontera() {
+        String exactEvento50 = "E".repeat(50);
+        SinStockException exEvento50 = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas(exactEvento50, "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", exEvento50.getFaultInfo().getCodigoError());
+
+        String exactTribuna100 = "T".repeat(100);
+        SinStockException exTribuna100 = assertThrows(SinStockException.class, () ->
+                ticketingService.reservarEntradas("F1-2026-MAD", exactTribuna100, 1)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", exTribuna100.getFaultInfo().getCodigoError());
+    }
+
+    @Test
+    @DisplayName("liberarEntradas: longitudes exactas de frontera (50 evento, 100 tribuna) pasan validación y buscan en BD")
+    void testLiberarEntradasLongitudesExactasFrontera() {
+        String exactEvento50 = "E".repeat(50);
+        SinStockException exEvento50 = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas(exactEvento50, "Paddock Club Madrid", 1)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", exEvento50.getFaultInfo().getCodigoError());
+
+        String exactTribuna100 = "T".repeat(100);
+        SinStockException exTribuna100 = assertThrows(SinStockException.class, () ->
+                ticketingService.liberarEntradas("F1-2026-MAD", exactTribuna100, 1)
+        );
+        assertEquals("ERR-TRIBUNA-NO-ENCONTRADA", exTribuna100.getFaultInfo().getCodigoError());
+    }
 }

@@ -20,6 +20,9 @@ import org.springframework.ws.server.endpoint.adapter.method.MethodArgumentResol
 import org.springframework.ws.server.endpoint.adapter.method.MethodReturnValueHandler;
 import org.springframework.ws.soap.SoapFault;
 import org.springframework.ws.soap.SoapFaultDetail;
+import org.springframework.ws.soap.SoapMessageCreationException;
+import org.springframework.ws.soap.saaj.SaajSoapMessage;
+import org.springframework.ws.soap.saaj.SaajSoapMessageFactory;
 import org.springframework.ws.soap.server.endpoint.SoapFaultAnnotationExceptionResolver;
 import org.springframework.ws.soap.server.endpoint.SoapFaultDefinition;
 import org.springframework.ws.soap.server.endpoint.SoapFaultMappingExceptionResolver;
@@ -29,7 +32,12 @@ import org.springframework.ws.wsdl.wsdl11.DefaultWsdl11Definition;
 import org.springframework.xml.xsd.SimpleXsdSchema;
 import org.springframework.xml.xsd.XsdSchema;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 
 @EnableWs
 @Configuration
@@ -134,6 +142,32 @@ public class WebServiceConfig implements WsConfigurer {
         wsdl11Definition.setTargetNamespace("http://f1.ticketing.soap/legacy");
         wsdl11Definition.setSchema(ticketingSchema);
         return wsdl11Definition;
+    }
+
+    /**
+     * Fábrica de mensajes SOAP SAAJ endurecida contra ataques XXE y XML Bomb:
+     * deshabilita la resolución de DTDs externos vía JAXP y rechaza explícitamente
+     * declaraciones DOCTYPE o ENTITY antes de que SAAJ invoque al parser XML.
+     */
+    @Bean
+    public SaajSoapMessageFactory messageFactory() {
+        System.setProperty("javax.xml.accessExternalDTD", "");
+        System.setProperty("javax.xml.accessExternalSchema", "");
+
+        return new SaajSoapMessageFactory() {
+            @Override
+            public SaajSoapMessage createWebServiceMessage(InputStream inputStream) throws IOException {
+                byte[] payloadBytes = inputStream.readAllBytes();
+                String normalizedPayload = new String(payloadBytes, StandardCharsets.UTF_8)
+                        .toLowerCase(Locale.ROOT);
+                if (normalizedPayload.contains("<!doctype") || normalizedPayload.contains("<!entity")) {
+                    log.warn("Payload SOAP rechazado por contener declaración XML prohibida (DOCTYPE/ENTITY)");
+                    throw new SoapMessageCreationException(
+                            "Declaraciones XML DOCTYPE/ENTITY no permitidas por política anti-XXE");
+                }
+                return super.createWebServiceMessage(new ByteArrayInputStream(payloadBytes));
+            }
+        };
     }
 
     /**
